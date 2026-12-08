@@ -776,8 +776,7 @@ input:checked+.toggle-slider:before {
     gap: 4px;
 }
 
-.wl-dialog input,
-.wl-dialog select {
+.wl-dialog input {
     padding: 4px 6px;
     border: 1px solid #ccd;
     border-radius: 5px;
@@ -785,8 +784,9 @@ input:checked+.toggle-slider:before {
     text-align: right;
 }
 
-.wl-dialog select {
-    text-align: left;
+.wl-type {
+    font-size: 14px;
+    font-weight: 600;
 }
 
 .wl-table {

@@ -154,9 +154,7 @@
                 <h3 id="wlTitle"></h3>
                 <p class="wl-desc">Type what each tank holds on arrival and again after fueling; write the bold numbers on the airline sheet.</p>
                 <div class="wl-controls">
-                    <select id="wlType" aria-label="Aircraft fuel type">
-                        ${WL.AIRCRAFT_FUEL_TYPES.map((t) => `<option value="${t.key}">${esc(t.label)}</option>`).join('')}
-                    </select>
+                    <span class="wl-type" id="wlType"></span>
                     <label>Wing max <input id="wlWingMax" inputmode="numeric" style="width:70px"></label>
                     <label>lbs/gal <input id="wlDensity" inputmode="decimal" style="width:58px" value="${WL.DEFAULT_DENSITY}"></label>
                 </div>
@@ -197,12 +195,7 @@
 
         dlg.addEventListener('click', (e) => { if (e.target === dlg || e.target.closest('.wl-close')) close(); });
         document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && dlg.style.display !== 'none') close(); });
-        dlg.addEventListener('input', (e) => {
-            // Picked here rather than on 'change': render() puts ctx.typeKey back in the select.
-            if (e.target.id === 'wlType') ctx.typeKey = ctx.pickedType = e.target.value;
-            saveSheet();
-            render();
-        });
+        dlg.addEventListener('input', () => { saveSheet(); render(); });
     }
 
     // Everything typed on the sheet except the wing max, which always opens on the card's figure.
@@ -212,7 +205,7 @@
     function saveSheet() {
         const values = {};
         sheetInputs().forEach((el) => { values[inputKey(el)] = el.value; });
-        writeStore(SHEET_KEY, ctx.id, { sheet: { type: ctx.pickedType, values } });
+        writeStore(SHEET_KEY, ctx.id, { sheet: { values } });
     }
 
     const signed = (n) => (n > 0 ? '+' : '') + fmt(n);
@@ -230,13 +223,14 @@
         const fuelType = WL.AIRCRAFT_FUEL_TYPES.find((t) => t.key === ctx.typeKey);
         const winter = isWinter();
         $('wlTitle').textContent = 'Fuel sheet' + (ctx.title ? ': ' + ctx.title : '');
-        $('wlType').value = fuelType.key;
+        $('wlType').textContent = fuelType.label;
         $('wlWingMax').placeholder = String(WL.defaultWingLbs(fuelType, winter));
 
         const readTanks = (cls) => Object.fromEntries(
             Array.from(dlg.querySelectorAll(cls), (el) => [el.dataset.tank, num(el.value)]));
         const beforeIn = readTanks('.wl-before');
-        // A center figure typed before switching to a type with no center tank is hidden, so don't count it.
+        // The center row is hidden for a type with no center tank (a tail swap can change the type), so a
+        // figure typed there earlier doesn't count.
         if (fuelType.centerLbs === 0) delete beforeIn.center;
         const r = WL.planWingLoad({
             capacity: fuelType,
@@ -305,9 +299,9 @@
             sheetInputs().forEach((i) => {
                 i.value = sheet.values?.[inputKey(i)] ?? (i.id === 'wlDensity' ? WL.DEFAULT_DENSITY : '');
             });
-            const pickedType = typeByKey(sheet.type) ? sheet.type : undefined;
-            ctx = { id, pickedType, typeKey: pickedType || el.dataset.wlType };
+            ctx = { id };
         }
+        ctx.typeKey = el.dataset.wlType;
         ctx.plannedLbs = Number(el.dataset.wlPlanned);
         ctx.title = el.dataset.wlTitle;
         // Open on the card's current (possibly adjusted) wing figure as the wing max.
@@ -318,11 +312,12 @@
 
     function close() { if (dlg) dlg.style.display = 'none'; }
 
-    // Called after each poll rebuilds the cards: an open dialog follows QT's current planned fuel.
+    // Called after each poll rebuilds the cards: an open dialog follows the flight's current
+    // planned fuel and aircraft type.
     function refresh(container) {
         if (!dlg || !ctx || dlg.style.display === 'none') return;
         const el = Array.from(container.querySelectorAll('.wing-loading')).find((e) => e.dataset.wlId === ctx.id);
-        if (el) { ctx.plannedLbs = Number(el.dataset.wlPlanned); render(); }
+        if (el) { ctx.plannedLbs = Number(el.dataset.wlPlanned); ctx.typeKey = el.dataset.wlType; render(); }
     }
 
     // One delegated listener on the dispatch container: the cards inside are rebuilt on every poll.
