@@ -693,9 +693,26 @@ input:checked+.toggle-slider:before {
 /* "Fuel sheet" button under each card + the shared Fuel sheet dialog */
 .wing-loading {
     display: flex;
+    flex-wrap: wrap;
+    align-items: center;
     justify-content: center;
+    gap: 4px 10px;
     margin-top: 8px;
 }
+
+.wl-card-status {
+    display: flex;
+    gap: 10px;
+    font-size: 12px;
+    font-weight: 600;
+}
+
+.wl-card-status:empty {
+    display: none;
+}
+
+.wl-done { color: #27ae60; }
+.wl-unsaved { color: #b9770e; }
 
 .wing-loading-btn {
     flex-shrink: 0;
@@ -855,6 +872,50 @@ input:checked+.toggle-slider:before {
 
 .wl-heading > span:first-child {
     font-weight: 600;
+}
+
+/* Mark done, under the sheet's lines */
+.wl-done-row,
+.wl-time-edit {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+}
+
+.wl-done-row {
+    margin-top: 12px;
+}
+
+.wl-btn {
+    padding: 7px 12px;
+    border: 1px solid #667eea;
+    border-radius: 6px;
+    background: #fff;
+    color: #667eea;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.wl-btn-main {
+    border-color: #27ae60;
+    background: #27ae60;
+    color: #fff;
+}
+
+.wl-btn:disabled {
+    opacity: 0.4;
+    cursor: default;
+}
+
+/* Keeps its line when empty, so the sheet doesn't jump as saves come and go. */
+.wl-save-state {
+    min-height: 18px;
+    margin-top: 6px;
+    font-size: 12px;
+    font-weight: 600;
+    color: #b9770e;
 }
 
 .wl-ok { color: #27ae60; }

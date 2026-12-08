@@ -98,6 +98,7 @@
         <button class="density-save-btn" id="densitySaveBtn" onclick="saveDensityReading()">Save</button>
     </div>
 
+    <script src="fuel-sheet-store.js"></script>
     <script src="wing-loading-ui.js"></script>
     <script>
         let isMonitoring = false;
@@ -415,6 +416,7 @@
                     updateDispatchChanges(newDispatches, data._changes);
                     currentDispatches = newDispatches;
 
+                    if (window.WingLoadingUI) window.WingLoadingUI.adoptTails(newDispatches || []);
                     displayDispatchData(currentDispatches);
                     updateLastUpdated();
 
@@ -432,6 +434,9 @@
                 } else {
                     recordDispatchFailure(error.message);
                 }
+            } finally {
+                // Shared Fuel sheets, also when QT failed: they don't depend on it.
+                if (window.WingLoadingUI) window.WingLoadingUI.poll(currentDispatches);
             }
         }
 

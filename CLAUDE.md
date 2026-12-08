@@ -97,6 +97,31 @@ are KMSO local time and are stored as real instants (America/Denver).
 - Rows from before November 2026 have no FlightID and are keyed
   `legacy:<flight>:<local date>`. The migration is in `schema/migrations/`.
 
+## Shared Fuel Sheet (December 2026)
+
+The Fuel sheet (wing split, before/after readings, density, truck gallons, done
+time) lives in `airline_fuel_sheet`, one row per `(flight_key, tail_number)`, so
+this dashboard and fbo-manager show the same values. **fbo-manager owns the table
+and its migration**: never create or change them here, and write only through the
+`save_airline_fuel_sheet()` function (it changes just the fields it is given; null
+= not entered, 0 = a real reading; per field, the last write wins).
+
+- **`api/fuel_sheet.js`**: GET reads the sheets for the flights on screen, POST
+  saves. No login, so it validates everything, sends no CORS headers, takes a save
+  only for a flight and tail in `fuel_dispatch_history`, and takes the flight
+  number from there. It is the 12th Vercel function; the Hobby plan allows 12.
+- **`public/fuel-sheet-store.js`**: the merge rules. `pending` (typed, not saved
+  yet) always wins over `values` (the database's) and is resent on every poll until
+  it goes through, so the sheet also works with no signal or no database. Saves run
+  one at a time. The field with the cursor is never overwritten.
+- **One-time upload**: sheets typed before this were only in each browser's
+  `wingLoad.sheet.v1` / `wingLoad.adjustedWing.v1`. Each browser uploads them once
+  (`fillOnly`: only fields still empty, tail from the flight's latest history row).
+  Nothing writes to or prunes those keys any more.
+- **Mark done** writes `fueled_at` as the moment of the tap, and needs the After
+  readings (center too where the type has one; 0 if empty). Shown in KMSO time.
+- The sheet's "Wing max" box is not saved; only the card's arrows write `wing_lbs`.
+
 ## Fuel Farm Enhancements (TODO)
 - **Enhanced Tank Level Visual Indicators**: color-code the tank fill zones —
   red for unusable fuel areas (below usable minimum), yellow for
