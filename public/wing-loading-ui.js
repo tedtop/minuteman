@@ -96,7 +96,7 @@
 
     const ctxAttrs = (dispatch, fuelType, plannedLbs) => {
         const id = dispatch.FlightID || dispatch.TransactionID || '';
-        const title = [dispatch.FlightNumber, dispatch.TailNumber].filter(Boolean).join(' ');
+        const title = [dispatch.FlightNumber, dispatch.TailNumber && `(${dispatch.TailNumber})`].filter(Boolean).join(' ');
         return { id, title, attrs: `data-wl-id="${esc(id)}" data-wl-type="${fuelType.key}" data-wl-planned="${plannedLbs}" data-wl-title="${esc(title)}"` };
     };
 
@@ -144,19 +144,23 @@
         if (again && !again.disabled) again.focus();
     }
 
+    // Tab (and the phone keyboard's next arrow) goes down the Before column, then down the After column,
+    // not across the rows. Everything else in the dialog is numbered too, to keep its place around them.
+    const TAB = { wingMax: 1, density: 2, before: 3, after: 3 + TANKS.length, truck: 3 + 2 * TANKS.length, close: 4 + 2 * TANKS.length };
+
     function buildDialog() {
         dlg = document.createElement('div');
         dlg.className = 'wl-overlay';
         dlg.style.display = 'none';
         dlg.innerHTML = `
             <div class="wl-dialog" role="dialog" aria-modal="true" aria-labelledby="wlTitle">
-                <button type="button" class="wl-close" aria-label="Close">&times;</button>
+                <button type="button" class="wl-close" tabindex="${TAB.close}" aria-label="Close">&times;</button>
                 <h3 id="wlTitle"></h3>
                 <p class="wl-desc">Type what each tank holds on arrival and again after fueling; write the bold numbers on the airline sheet.</p>
                 <div class="wl-controls">
                     <span class="wl-type" id="wlType"></span>
-                    <label>Wing max <input id="wlWingMax" inputmode="numeric" style="width:70px"></label>
-                    <label>lbs/gal <input id="wlDensity" inputmode="decimal" style="width:58px" value="${WL.DEFAULT_DENSITY}"></label>
+                    <label>Wing max <input id="wlWingMax" tabindex="${TAB.wingMax}" inputmode="numeric" style="width:70px"></label>
+                    <label>lbs/gal <input id="wlDensity" tabindex="${TAB.density}" inputmode="decimal" style="width:58px" value="${WL.DEFAULT_DENSITY}"></label>
                 </div>
                 <table class="wl-table">
                     <thead><tr><th class="wl-left">Tank</th><th>Before</th><th>Desired</th><th>After</th></tr></thead>
@@ -169,12 +173,12 @@
         document.body.appendChild(dlg);
 
         const rows = dlg.querySelector('#wlRows');
-        rows.innerHTML = TANKS.map((t) => `
+        rows.innerHTML = TANKS.map((t, i) => `
             <tr data-tank="${t.key}">
                 <td class="wl-left">${t.label}</td>
-                <td><input class="wl-before" data-tank="${t.key}" inputmode="numeric" placeholder="0" aria-label="${t.label} before, lbs"></td>
+                <td><input class="wl-before" tabindex="${TAB.before + i}" data-tank="${t.key}" inputmode="numeric" placeholder="0" aria-label="${t.label} before, lbs"></td>
                 <td class="wl-desired wl-bold"></td>
-                <td><input class="wl-after" data-tank="${t.key}" inputmode="numeric" placeholder="0" aria-label="${t.label} after, lbs"></td>
+                <td><input class="wl-after" tabindex="${TAB.after + i}" data-tank="${t.key}" inputmode="numeric" placeholder="0" aria-label="${t.label} after, lbs"></td>
             </tr>`).join('') + `
             <tr class="wl-total"><td class="wl-left">Total</td><td id="wlBeforeTotal"></td><td class="wl-bold" id="wlAfterTotal"></td><td class="wl-bold" id="wlFinalTotal"></td></tr>`;
 
@@ -185,7 +189,7 @@
             <div class="wl-line"><span>Divided by density</span><b id="wlDensityLine"></b></div>
             <div class="wl-line"><span>Calculated gallons to add</span><b id="wlGallons"></b></div>
             <div class="wl-line"><span>Subtract total gallons added (truck meter)</span>
-                <input id="wlTruck" inputmode="numeric" placeholder="gal" aria-label="Gallons added by the truck" style="width:70px"></div>
+                <input id="wlTruck" tabindex="${TAB.truck}" inputmode="numeric" placeholder="gal" aria-label="Gallons added by the truck" style="width:70px"></div>
             <div class="wl-line"><span id="wlTolLabel"></span><span id="wlCheck"></span></div>
             <div class="wl-line wl-heading"><span>After fueling</span><span class="wl-muted" id="wlFinalHint">enter the After column</span></div>
             <div class="wl-line"><span>Final minus planned (lbs)</span><b id="wlFinalDiff"></b></div>
@@ -274,7 +278,7 @@
             density: r.density,
             meterGallons: truck
         });
-        $('wlFinalTotal').textContent = f.complete ? fmt(f.totalLbs) : '-';
+        $('wlFinalTotal').textContent = f.totalLbs === undefined ? '-' : fmt(f.totalLbs);
         $('wlFinalHint').style.display = f.complete ? 'none' : '';
         setLine($('wlFinalDiff'), f.complete ? `${signed(f.differenceLbs)} ${f.withinTolerance ? 'OK' : 'out of tolerance'}` : undefined, f.withinTolerance);
         setLine($('wlFinalAdded'), f.complete ? `${fmt(f.addedLbs)} / ${fmt(f.addedGallons)}` : undefined);

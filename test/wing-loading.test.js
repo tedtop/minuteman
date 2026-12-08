@@ -190,10 +190,14 @@ test('after fueling: gauges against the plan, the uplift and the truck meter', (
     assert.equal(short.meterWithinTolerance, false);
 });
 
-test('after fueling: no total until every tank is read; center ignored without a center tank', () => {
+test('after fueling: running total, checks once both wings are read, empty center is 0', () => {
     const base = { beforeTotalLbs: 0, plannedLbs: 15000, density: 6.7 };
-    const partial = finalFueling({ ...base, hasCenter: true, final: { left: 7500, right: 7400 } });
-    assert.deepEqual(partial, { complete: false, imbalanceLbs: 100 });
+    assert.equal(finalFueling({ ...base, hasCenter: true, final: {} }).totalLbs, undefined);
+    const partial = finalFueling({ ...base, hasCenter: true, final: { left: 7500 } });
+    assert.deepEqual(partial, { complete: false, totalLbs: 7500, imbalanceLbs: undefined });
+    // UA1026, 2026-12-08: center left empty.
+    const ua = finalFueling({ hasCenter: true, beforeTotalLbs: 9960, plannedLbs: 16500, density: 6.79, final: { left: 8270, right: 8250 } });
+    assert.deepEqual([ua.complete, ua.totalLbs, ua.differenceLbs, ua.imbalanceLbs], [true, 16520, 20, 20]);
     const noCenter = finalFueling({ ...base, hasCenter: false, final: { left: 7500, center: 900, right: 7500 } });
     assert.equal(noCenter.totalLbs, 15000);
     assert.equal(noCenter.meterDifferenceGallons, undefined);

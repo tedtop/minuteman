@@ -182,15 +182,17 @@
     // "After fueling" on the sheet: the tank gauges read once the uplift is done, compared with the plan
     // and with what the truck meter pumped. Port of fbo-manager's lib/final-fueling.ts (finalFueling).
     // input: { final: {left,center,right} (undefined = not read), hasCenter, beforeTotalLbs, plannedLbs,
-    // density, meterGallons?, tolerance? }. Only imbalanceLbs is given until every tank is read.
+    // density, meterGallons?, tolerance? }. totalLbs adds up whatever is read so far; the checks wait for
+    // both wings. Unlike fbo-manager, an empty center counts as 0 (often it is, and the box says so).
     function finalFueling(input) {
         const { left, center, right } = input.final;
         const { hasCenter, beforeTotalLbs, plannedLbs, density, meterGallons, tolerance = SHEET_TOLERANCE_GAL } = input;
         const imbalanceLbs = left !== undefined && right !== undefined ? left - right : undefined;
-        if (imbalanceLbs === undefined || (hasCenter && center === undefined)) return { complete: false, imbalanceLbs };
+        const read = [left, hasCenter ? center : undefined, right].filter((lbs) => lbs !== undefined);
+        const totalLbs = read.length ? read.reduce((sum, lbs) => sum + lbs, 0) : undefined;
+        if (imbalanceLbs === undefined) return { complete: false, totalLbs, imbalanceLbs };
 
         const gal = (lbs) => Math.round(lbs / density);
-        const totalLbs = left + right + (hasCenter ? center : 0);
         const addedLbs = totalLbs - beforeTotalLbs;
         const addedGallons = gal(addedLbs);
         const meterDifferenceGallons = meterGallons === undefined ? undefined : addedGallons - Math.round(meterGallons);
