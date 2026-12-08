@@ -179,10 +179,38 @@
         return { difference, withinTolerance: Math.abs(difference) <= tolerance, tolerance };
     }
 
+    // "After fueling" on the sheet: the tank gauges read once the uplift is done, compared with the plan
+    // and with what the truck meter pumped. Port of fbo-manager's lib/final-fueling.ts (finalFueling).
+    // input: { final: {left,center,right} (undefined = not read), hasCenter, beforeTotalLbs, plannedLbs,
+    // density, meterGallons?, tolerance? }. Only imbalanceLbs is given until every tank is read.
+    function finalFueling(input) {
+        const { left, center, right } = input.final;
+        const { hasCenter, beforeTotalLbs, plannedLbs, density, meterGallons, tolerance = SHEET_TOLERANCE_GAL } = input;
+        const imbalanceLbs = left !== undefined && right !== undefined ? left - right : undefined;
+        if (imbalanceLbs === undefined || (hasCenter && center === undefined)) return { complete: false, imbalanceLbs };
+
+        const gal = (lbs) => Math.round(lbs / density);
+        const totalLbs = left + right + (hasCenter ? center : 0);
+        const addedLbs = totalLbs - beforeTotalLbs;
+        const addedGallons = gal(addedLbs);
+        const meterDifferenceGallons = meterGallons === undefined ? undefined : addedGallons - Math.round(meterGallons);
+        return {
+            complete: true,
+            totalLbs,
+            differenceLbs: totalLbs - plannedLbs,
+            withinTolerance: Math.abs(gal(plannedLbs) - gal(totalLbs)) <= tolerance,
+            addedLbs,
+            addedGallons,
+            meterDifferenceGallons,
+            meterWithinTolerance: meterDifferenceGallons === undefined ? undefined : Math.abs(meterDifferenceGallons) <= tolerance,
+            imbalanceLbs
+        };
+    }
+
     const api = {
         AIRCRAFT_FUEL_TYPES, DEFAULT_DENSITY, SHEET_TOLERANCE_GAL, WING_STEP_LBS,
         findFuelType, findFuelTypeForQt, QT_AIRCRAFT_TYPES, placardWingLbs, hardWingMaxLbs, defaultWingLbs, wingBounds, clampWing, stepWing, cardSplit,
-        planWingLoad, truckCheck
+        planWingLoad, truckCheck, finalFueling
     };
     if (typeof module !== 'undefined' && module.exports) module.exports = api;
     else root.WingLoading = api;

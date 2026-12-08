@@ -453,6 +453,8 @@
         }
 
         const CHANGE_KINDS = ['fuel', 'gate', 'arrival', 'departure', 'tail'];
+        // Kinds that also get a banner when they change live. Times move too often: marker only.
+        const BANNER_KINDS = ['fuel', 'gate', 'tail'];
 
         // Same change rules as api/_dispatch_history.js, for the in-memory fallback.
         function changeSnapshotOf(dispatch) {
@@ -525,10 +527,12 @@
             dispatchChanges = log;
         }
 
-        // Changes that arrived while this page was open, within CHANGE_RETENTION_MS: these get a banner.
+        // Changes that arrived while this page was open, within CHANGE_RETENTION_MS: these get a banner
+        // (except time changes, see BANNER_KINDS).
         function liveChangesFor(key, list) {
             const now = Date.now();
             return list.filter(c => {
+                if (!BANNER_KINDS.includes(c.kind)) return false;
                 const seen = liveChangeFirstSeen.get(`${key}|${c.kind}|${c.oldValue}|${c.newValue}`);
                 return seen != null && now - seen <= CHANGE_RETENTION_MS;
             });
@@ -623,15 +627,17 @@
             }
 
             // Every recorded change shows as a ⚠ marker on its box (arrival, departure, gate, fuel,
-            // tail) for as long as the flight is in the feed, refresh or not. Changes that arrived
-            // while this page was open also get a banner, which a refresh clears. MEL is current
-            // state from QT, so its banner always shows.
+            // tail) for as long as the flight is in the feed, refresh or not. Fuel, gate and tail
+            // changes that arrived while this page was open also get a banner, which a refresh
+            // clears; time changes only ever get the marker. MEL is current state from QT, so its
+            // banner always shows.
             const changeKey = String(dispatch.FlightID || dispatch.TransactionID || '');
             const changeList = (changeKey && dispatchChanges.get(changeKey)) || [];
             const liveChanges = liveChangesFor(changeKey, changeList);
             const marker = kind => changeMarkerHtml(changeKey, changeList, kind);
 
-            if (liveChanges.length) {
+            // Orange border: something on this flight has changed, whatever the kind.
+            if (changeList.length) {
                 card.classList.add('has-change');
             }
 
@@ -654,8 +660,8 @@
                    </div>`);
             }
 
-            const BANNER_ICONS = { fuel: '⛽', gate: '🚪', arrival: '🕐', departure: '🕐', tail: '✈️' };
-            for (const kind of CHANGE_KINDS) {
+            const BANNER_ICONS = { fuel: '⛽', gate: '🚪', tail: '✈️' };
+            for (const kind of BANNER_KINDS) {
                 const items = liveChanges.filter(c => c.kind === kind);
                 if (!items.length) continue;
                 const text = items.map(c => {

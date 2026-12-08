@@ -1,6 +1,6 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { findFuelType, findFuelTypeForQt, planWingLoad, truckCheck } = require('../public/wing-loading.js');
+const { findFuelType, findFuelTypeForQt, planWingLoad, truckCheck, finalFueling } = require('../public/wing-loading.js');
 
 const b737 = findFuelType('B738');
 
@@ -171,4 +171,30 @@ test('no-center types (E175) split evenly L/R and are not adjustable', () => {
 test('odd planned totals still add up in whole pounds', () => {
     const s = cardSplit(b737, 10001, undefined, true);
     assert.equal(s.left + s.center + s.right, 10001);
+});
+
+test('after fueling: gauges against the plan, the uplift and the truck meter', () => {
+    const base = { hasCenter: true, beforeTotalLbs: 5000, plannedLbs: 18400, density: 6.7 };
+    const f = finalFueling({ ...base, final: { left: 8700, center: 1100, right: 8650 }, meterGallons: 2000 });
+    assert.equal(f.totalLbs, 18450);
+    assert.equal(f.differenceLbs, 50);
+    assert.equal(f.withinTolerance, true);
+    assert.equal(f.addedLbs, 13450);
+    assert.equal(f.addedGallons, 2007);
+    assert.equal(f.meterDifferenceGallons, 7);
+    assert.equal(f.meterWithinTolerance, true);
+    assert.equal(f.imbalanceLbs, 50);
+    // 1,000 lbs short is 149 gal: out of tolerance, and so is a meter 149 gal away.
+    const short = finalFueling({ ...base, final: { left: 8150, center: 1100, right: 8150 }, meterGallons: 2000 });
+    assert.equal(short.withinTolerance, false);
+    assert.equal(short.meterWithinTolerance, false);
+});
+
+test('after fueling: no total until every tank is read; center ignored without a center tank', () => {
+    const base = { beforeTotalLbs: 0, plannedLbs: 15000, density: 6.7 };
+    const partial = finalFueling({ ...base, hasCenter: true, final: { left: 7500, right: 7400 } });
+    assert.deepEqual(partial, { complete: false, imbalanceLbs: 100 });
+    const noCenter = finalFueling({ ...base, hasCenter: false, final: { left: 7500, center: 900, right: 7500 } });
+    assert.equal(noCenter.totalLbs, 15000);
+    assert.equal(noCenter.meterDifferenceGallons, undefined);
 });

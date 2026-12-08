@@ -85,9 +85,11 @@ are KMSO local time and are stored as real instants (America/Denver).
 - **Change markers**: `api/_dispatch_history.js` compares consecutive
   versions (fuel, gate, arrival, departure, tail) and returns them as
   `_changes`. Cards show a ⚠ marker on the changed box for as long as the
-  flight is in the feed (hover, or tap on touch screens, lists every change).
-  Changes that arrive while the page is open also get a banner, which a
-  refresh clears. MEL is QT's current state, so its banner always shows. If
+  flight is in the feed (hover, or tap on touch screens, lists every change),
+  and any change of any kind turns the card border orange for as long.
+  Fuel, gate and tail changes that arrive while the page is open also get a
+  banner, which a refresh clears; arrival and departure changes only get the
+  marker. MEL is QT's current state, so its banner always shows. If
   the database is unavailable, `_changes` is `null` and the page diffs polls
   in memory instead (lost on refresh).
 - **Trends** (`/api/dispatch-history`): each flight's latest version, bucketed
