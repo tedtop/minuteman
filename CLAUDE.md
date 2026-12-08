@@ -118,8 +118,8 @@ and its migration**: never create or change them here, and write only through th
   `wingLoad.sheet.v1` / `wingLoad.adjustedWing.v1`. Each browser uploads them once
   (`fillOnly`: only fields still empty, tail from the flight's latest history row).
   Nothing writes to or prunes those keys any more.
-- **Mark done** writes `fueled_at` as the moment of the tap, and needs the After
-  readings (center too where the type has one; 0 if empty). Shown in KMSO time.
+- **Mark done** writes `fueled_at` as the moment of the tap, and needs both
+  After wing readings; a center left blank is saved as 0. Shown in KMSO time.
 - The sheet's "Wing max" box is not saved; only the card's arrows write `wing_lbs`.
 
 ## Fuel Farm Enhancements (TODO)

@@ -245,7 +245,13 @@
 
         const on = (id, fn) => dlg.querySelector('#' + id).addEventListener('click', () => { fn(); render(); });
         const setDone = (iso) => { store.set(ctx.id, ctx.tail, 'fueled_at', iso); ctx.editTime = false; saveNow(); showStored(); };
-        on('wlMarkDone', () => setDone(new Date().toISOString()));
+        on('wlMarkDone', () => {
+            // A center tank left blank is empty: saved as a 0, so fbo-manager sees a complete sheet too.
+            if (typeByKey(ctx.typeKey).centerLbs !== 0 && store.view(ctx.id, ctx.tail).after_center === null) {
+                store.set(ctx.id, ctx.tail, 'after_center', 0);
+            }
+            setDone(new Date().toISOString());
+        });
         on('wlUndo', () => setDone(null));
         on('wlChangeTime', () => {
             ctx.editTime = true;
@@ -294,11 +300,13 @@
         const sheet = store.view(ctx.id, ctx.tail);
         const done = sheet.fueled_at;
         if (!done) ctx.editTime = false;
-        const missing = TANKS.filter((t) => (t.key !== 'center' || hasCenter)
-            && (sheet[`after_${t.key}`] === null || ctx.invalid.has(`after_${t.key}`)));
+        // Both wings are needed; a blank center counts as 0, but not one holding something unreadable.
+        const missing = TANKS.filter((t) => (t.key === 'center'
+            ? hasCenter && ctx.invalid.has('after_center')
+            : sheet[`after_${t.key}`] === null || ctx.invalid.has(`after_${t.key}`)));
         $('wlMarkDone').disabled = missing.length > 0;
         $('wlDoneHint').textContent = missing.length
-            ? `enter After: ${missing.map((t) => t.label + (t.key === 'center' ? ' (0 if empty)' : '')).join(', ')}` : '';
+            ? `enter After: ${missing.map((t) => t.label).join(', ')}` : '';
         $('wlDoneAt').textContent = done ? `\u2713 Done at ${FS.formatDone(done)}` : '';
         show('wlMarkDone', !done);
         show('wlDoneHint', !done && missing.length);
