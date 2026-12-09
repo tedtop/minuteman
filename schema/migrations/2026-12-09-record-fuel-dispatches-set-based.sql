@@ -10,6 +10,8 @@
 -- Same name, signature, return type and grants as the live function, so CREATE OR REPLACE changes nothing else.
 -- Incoming values are cast to the table's column types (varchar(n), numeric(10,2), numeric(6,4), integer), so
 -- a value is compared as it would be stored.
+-- Note: the explicit casts truncate text longer than the column (varchar(20)/(10)) silently, where the old loop's
+-- assignment raised an error; QT's values are far shorter.
 -- Unchanged on purpose: the tenant time zone is read from app_setting 'timezone' (unset or invalid = UTC), the
 -- per-flight advisory locks are taken first in sorted order, a flight is keyed by FlightID else TransactionID,
 -- and a version is written only when one of the 15 compared columns differs from the flight's latest version
@@ -33,6 +35,7 @@ AS $$
 DECLARE
     tz      TEXT;
     keys    TEXT[];
+    k       TEXT;
 BEGIN
     -- The tenant's time zone (app_setting 'timezone', a JSON string holding an IANA zone name); QT reports local
     -- wall-clock times. Unset or invalid = UTC.
@@ -49,10 +52,11 @@ BEGIN
         WHERE COALESCE(NULLIF(e->>'FlightID', ''), NULLIF(e->>'TransactionID', '')) IS NOT NULL
         ORDER BY 1);
 
-    -- One lock per flight, all taken in one statement in sorted order (no lock-order deadlocks). They are
+    -- One lock per flight, all taken first in sorted order (no lock-order deadlocks). They are
     -- released at the end of this call's transaction, after the new versions are committed.
-    PERFORM pg_advisory_xact_lock(hashtextextended('fuel_dispatch_history:' || k, 0))
-    FROM (SELECT unnest(keys) AS k ORDER BY 1) s;
+    FOR k IN SELECT DISTINCT unnest(keys) ORDER BY 1 LOOP
+        PERFORM pg_advisory_xact_lock(hashtextextended('fuel_dispatch_history:' || k, 0));
+    END LOOP;
 
     WITH parsed AS (
         SELECT e.ord,

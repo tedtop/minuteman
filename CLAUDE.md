@@ -122,7 +122,7 @@ and its migration**: never create or change them here, and write only through th
   the poll waits 30 s, 1 min, 2 min, then 5 min (with jitter) before sending again
   (typing, going online and leaving the page still send at once); a success starts
   over. A flight the server answers 404 is not asked again until its values or its
-  tail change. The page polls the sheets only after a successful dispatch refresh.
+  tail change. A 404 is also retried after 5 minutes. The page polls the sheets once per dispatch refresh, also when QT failed (the sheets don't depend on it), never while hidden, and the store skips it during a backoff.
 - **One-time upload**: sheets typed before this were only in each browser's
   `wingLoad.sheet.v1` / `wingLoad.adjustedWing.v1`. Each browser uploads them once
   (`fillOnly`: only fields still empty, tail from the flight's latest history row).

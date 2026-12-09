@@ -41,6 +41,8 @@
     // 2 min, then 5 min at most. A success starts over.
     const BACKOFF_FIRST_MS = 30000;
     const BACKOFF_MAX_MS = 300000;
+    // A 404 (the other app has not recorded the flight yet) is asked again after this, or sooner if values or tail change.
+    const NOT_FOUND_RETRY_MS = 300000;
 
     const has = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
     const cleanTail = (tail) => String(tail || '').trim().toUpperCase();
@@ -155,10 +157,11 @@
                 const startedAt = Date.now();
                 const values = oldValues(flight);
                 const sig = JSON.stringify([values, screenTails[flight] || '']);
-                if (unknown.get(flight) === sig) continue;
+                const seen = unknown.get(flight);
+                if (seen && seen.sig === sig && now() - seen.at < NOT_FOUND_RETRY_MS) continue;
                 if (Object.keys(values).length) {
                     const r = await request({ flightKey: flight, values, fillOnly: true });
-                    if (r.status === 404) { unknown.set(flight, sig); continue; }
+                    if (r.status === 404) { unknown.set(flight, { sig, at: now() }); continue; }
                     // 400: never going to be accepted. Anything else: try again later.
                     if (!r.ok && r.status !== 400) return false;
                     if (r.ok) merge(r.body.sheet, {});
@@ -274,11 +277,12 @@
             const { flight, tail } = splitKey(key);
             let sent = { ...pendingOf(flight, tail) };
             const sig = JSON.stringify(Object.entries(sent).map(([f, p]) => [f, p.id]));
-            if (notFound.get(key) === sig) return 'refused';
+            const seen = notFound.get(key);
+            if (seen && seen.sig === sig && now() - seen.at < NOT_FOUND_RETRY_MS) return 'refused';
             for (;;) {
                 const r = await post(key, sent);
                 if (r.ok) { notFound.delete(key); return 'saved'; }
-                if (r.status === 404) { notFound.set(key, sig); return 'refused'; }
+                if (r.status === 404) { notFound.set(key, { sig, at: now() }); return 'refused'; }
                 if (r.status !== 400) return 'down';
                 // One field refused (a phone clock running ahead): save the others, keep that one for later.
                 const bad = r.body.field;

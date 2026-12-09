@@ -401,3 +401,28 @@ test('an unsaved value for a flight the server answers 404 is not re-sent until 
     await c.store.sync(['F1']);
     assert.equal(s.server.posts.length, 2);
 });
+
+test('a 404 is asked again after 5 minutes, not before', async () => {
+    const s = setup({ tails: {} });
+    const c = counted(s);
+    c.store.set('F1', 'N1', 'before_left', 1);
+    await c.store.sync(['F1']);
+    assert.equal(s.server.posts.length, 1);
+    s.clock.t += 5 * 60000 - 1;
+    await c.store.sync(['F1']);
+    assert.equal(s.server.posts.length, 1);
+    s.clock.t += 1;
+    await c.store.sync(['F1']);
+    assert.equal(s.server.posts.length, 2);
+
+    const o = setup({ local: OLD, tails: {} });
+    const d = counted(o);
+    const gone = () => o.server.posts.filter((p) => p.flightKey === 'GONE').length;
+    await d.store.sync(['GONE']);
+    o.clock.t += 5 * 60000 - 1;
+    await d.store.sync(['GONE']);
+    assert.equal(gone(), 1);
+    o.clock.t += 1;
+    await d.store.sync(['GONE']);
+    assert.equal(gone(), 2);
+});

@@ -426,10 +426,6 @@
 
                     dispatchHasError = false;
                     hideErrorBanner();
-
-                    // Shared Fuel sheets: retry what is unsaved and read the other app's changes, only
-                    // after QT answered (a failing refresh means the server is struggling; saves wait).
-                    if (window.WingLoadingUI) window.WingLoadingUI.poll(currentDispatches);
                 } else {
                     const errorMsg = data.ErrorMessage || 'Failed to fetch dispatch data';
                     recordDispatchFailure('QT error: ' + errorMsg);
@@ -446,6 +442,9 @@
                 }
             } finally {
                 clearTimeout(timeout);
+                // Shared Fuel sheets, also when QT failed (they don't depend on it): once per refresh, never
+                // while hidden; the store itself holds back during a save backoff.
+                if (!document.hidden && window.WingLoadingUI) window.WingLoadingUI.poll(currentDispatches);
             }
         }
 
