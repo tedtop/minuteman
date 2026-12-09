@@ -464,7 +464,8 @@
 
     // After every poll of the page: retry what is unsaved and read the other app's changes.
     function poll(dispatches) {
-        return store.sync((dispatches || []).map(flightOf));
+        const list = dispatches || [];
+        return store.sync(list.map(flightOf), Object.fromEntries(list.map((d) => [flightOf(d), tailOf(d)])));
     }
 
     // One delegated listener on the dispatch container: the cards inside are rebuilt on every poll.

@@ -37,7 +37,10 @@ function setup({ local = {}, tails = { F1: 'N1', F2: 'N2' } } = {}) {
         if (server.hook) await server.hook('save');
         return reply(200, { success: true, sheet: row });
     };
-    return { data, storage, server, fetch, open: () => createStore({ storage, fetch }), store: createStore({ storage, fetch }) };
+    // The clock the stores use for backoff; move clock.t to let a backoff pass.
+    const clock = { t: 1e12 };
+    const now = () => clock.t;
+    return { data, storage, server, fetch, clock, open: () => createStore({ storage, fetch, now }), store: createStore({ storage, fetch, now }) };
 }
 
 const oldSheet = values => ({ sheet: { values }, t: 1 });
@@ -199,6 +202,7 @@ test('old sheets wait for the database, and a field cleared meanwhile stays clea
     await s.store.sync(['F1']);
     assert.equal(s.store.view('F1', 'N1').before_right, null);
     s.server.mode = 'up';
+    s.clock.t += 6 * 60000; // the failed save backed off
     await s.store.sync(['F1']);
     assert.equal(s.server.rows['F1|N1'].before_right, null);
     assert.equal(s.server.rows['F1|N1'].truck_gallons, 1200);
@@ -212,7 +216,7 @@ test('an old sheet whose flight has no tail yet is uploaded once it has one', as
     assert.equal(s.store.view('F1', 'N1').before_right, null);
     assert.equal(s.store.hasFailed('F1', 'N1'), true);
     tails.F1 = 'N1';
-    await s.store.sync(['F1']);
+    await s.store.sync(['F1'], { F1: 'N1' }); // QT now shows the tail: asked again
     assert.equal(s.server.rows['F1|N1'].before_left, 0);
     assert.equal(s.store.view('F1', 'N1').before_right, null);
     assert.equal(s.store.isPending('F1', 'N1'), false);
@@ -281,4 +285,144 @@ test('done times read and resolve in KMSO local time', () => {
     assert.equal(resolveLocalTime('00:10', '2026-12-08T06:50:00Z', now), '2026-12-08T07:10:00.000Z');
     assert.equal(resolveLocalTime('05:40', '2026-07-08T11:52:00Z', now), '2026-07-08T11:40:00.000Z', 'summer time');
     assert.equal(resolveLocalTime('', base, now), undefined);
+});
+
+// ---- Backoff and 404s ----
+
+// A store whose requests are counted, with a fixed "random" (0.5 = no jitter).
+function counted(s, random = () => 0.5) {
+    const c = { requests: 0, posts: () => s.server.posts.length };
+    const fetch = async (...a) => { c.requests++; return s.fetch(...a); };
+    c.store = createStore({ storage: s.storage, fetch, now: () => s.clock.t, random });
+    return c;
+}
+
+test('a failed save backs off 30 s, 1 min, 2 min, 4 min, then 5 min; success starts over', async () => {
+    const s = setup();
+    const c = counted(s);
+    c.store.set('F1', 'N1', 'before_left', 4000);
+    s.server.mode = 'offline';
+    for (const wait of [30000, 60000, 120000, 240000, 300000, 300000]) {
+        c.requests = 0;
+        await c.store.sync(['F1']);
+        assert.equal(c.requests, 1, 'one save, no read');
+        s.clock.t += wait - 1;
+        await c.store.sync(['F1']);
+        assert.equal(c.requests, 1, `still backing off ${wait - 1} ms later`);
+        s.clock.t += 1;
+    }
+    s.server.mode = 'up';
+    c.requests = 0;
+    await c.store.sync(['F1']);
+    assert.equal(s.server.rows['F1|N1'].before_left, 4000);
+    // Saved: the next poll is not held back, and a new failure starts at 30 s again.
+    c.store.set('F1', 'N1', 'before_right', 5);
+    s.server.mode = 'offline';
+    c.requests = 0;
+    await c.store.sync(['F1']);
+    s.clock.t += 30000;
+    await c.store.sync(['F1']);
+    assert.equal(c.requests, 2);
+});
+
+test('the wait is jittered by plus or minus 20 percent', async () => {
+    for (const [random, wait] of [[0, 24000], [1, 36000]]) {
+        const s = setup();
+        const c = counted(s, () => random);
+        c.store.set('F1', 'N1', 'before_left', 1);
+        s.server.mode = 'offline';
+        await c.store.sync(['F1']);
+        c.requests = 0;
+        s.clock.t += wait - 1;
+        await c.store.sync(['F1']);
+        assert.equal(c.requests, 0);
+        s.clock.t += 1;
+        await c.store.sync(['F1']);
+        assert.equal(c.requests, 1);
+    }
+});
+
+test('typing, going online and leaving the page still send during a backoff', async () => {
+    const s = setup();
+    const c = counted(s);
+    c.store.set('F1', 'N1', 'before_left', 1);
+    s.server.mode = 'offline';
+    await c.store.sync(['F1']);
+    s.server.mode = 'up';
+    c.store.set('F1', 'N1', 'before_left', 2);
+    await c.store.flush();
+    assert.equal(s.server.rows['F1|N1'].before_left, 2);
+    // ...and that success ends the backoff.
+    c.store.set('F1', 'N1', 'before_right', 3);
+    await c.store.sync(['F1']);
+    assert.equal(s.server.rows['F1|N1'].before_right, 3);
+});
+
+test('saves never overlap: a poll during a save waits for it', async () => {
+    const s = setup();
+    let open = 0;
+    let most = 0;
+    const fetch = async (...a) => {
+        if (a[1].method) { open++; most = Math.max(most, open); await new Promise((r) => setTimeout(r, 5)); }
+        try { return await s.fetch(...a); } finally { if (a[1].method) open--; }
+    };
+    const store = createStore({ storage: s.storage, fetch, now: () => s.clock.t });
+    store.set('F1', 'N1', 'before_left', 1);
+    await Promise.all([store.sync(['F1']), store.sync(['F1']), store.flush()]);
+    assert.equal(most, 1);
+});
+
+test('a flight the server answers 404 is not asked again until its values or its tail change', async () => {
+    const s = setup({ local: OLD, tails: {} });
+    const c = counted(s);
+    const gone = () => s.server.posts.filter((p) => p.flightKey === 'GONE').length;
+    await c.store.sync(['GONE', 'F1'], { GONE: 'N9' });
+    assert.equal(gone(), 1);
+    for (let i = 0; i < 3; i++) await c.store.sync(['GONE', 'F1'], { GONE: 'N9' });
+    assert.equal(gone(), 1, 'not re-posted on later refreshes');
+    await c.store.sync(['GONE', 'F1'], { GONE: 'N10' });
+    assert.equal(gone(), 2, 'a new tail asks again');
+    // Edited in another tab with the old page: its values changed.
+    s.storage.setItem('wingLoad.sheet.v1', JSON.stringify({ ...OLD['wingLoad.sheet.v1'], GONE: { t: Date.now() + 1000, sheet: { values: { 'wl-before-left': '7' } } } }));
+    await c.store.sync(['GONE', 'F1'], { GONE: 'N10' });
+    assert.equal(gone(), 3, 'changed values ask again');
+});
+
+test('an unsaved value for a flight the server answers 404 is not re-sent until it changes', async () => {
+    const s = setup({ tails: {} });
+    const c = counted(s);
+    c.store.set('F1', 'N1', 'before_left', 1);
+    await c.store.sync(['F1']);
+    await c.store.sync(['F1']);
+    await c.store.sync(['F1']);
+    assert.equal(s.server.posts.length, 1);
+    assert.equal(c.store.hasFailed('F1', 'N1'), true, 'still shown as not saved');
+    c.store.set('F1', 'N1', 'before_left', 2);
+    await c.store.sync(['F1']);
+    assert.equal(s.server.posts.length, 2);
+});
+
+test('a 404 is asked again after 5 minutes, not before', async () => {
+    const s = setup({ tails: {} });
+    const c = counted(s);
+    c.store.set('F1', 'N1', 'before_left', 1);
+    await c.store.sync(['F1']);
+    assert.equal(s.server.posts.length, 1);
+    s.clock.t += 5 * 60000 - 1;
+    await c.store.sync(['F1']);
+    assert.equal(s.server.posts.length, 1);
+    s.clock.t += 1;
+    await c.store.sync(['F1']);
+    assert.equal(s.server.posts.length, 2);
+
+    const o = setup({ local: OLD, tails: {} });
+    const d = counted(o);
+    const gone = () => o.server.posts.filter((p) => p.flightKey === 'GONE').length;
+    await d.store.sync(['GONE']);
+    o.clock.t += 5 * 60000 - 1;
+    await d.store.sync(['GONE']);
+    assert.equal(gone(), 1);
+    o.clock.t += 1;
+    await d.store.sync(['GONE']);
+    assert.equal(gone(), 2);
 });

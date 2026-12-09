@@ -100,9 +100,8 @@
 
     <script src="fuel-sheet-store.js"></script>
     <script src="wing-loading-ui.js"></script>
+    <script src="refresh-driver.js"></script>
     <script>
-        let isMonitoring = false;
-        let monitoringInterval;
         let qtCredentials = null;    // QT company/user IDs from config
         let qtSessionData = null;    // QT company/user IDs for API calls
         let currentDispatches = null; // Store current dispatch data for filtering
@@ -136,7 +135,8 @@
         // Configuration - dynamically determine the proxy URL
         const LOCAL_PROXY_URL = `${window.location.protocol}//${window.location.host}`;
         const DISPATCH_ENDPOINT = '/api/dispatch';
-        const POLL_INTERVAL = 30000; // 30 seconds
+        const POLL_SECONDS = 30; // the countdown below is the only dispatch refresh timer
+        const DISPATCH_TIMEOUT_MS = 25000; // under the 30 s cycle, so a stuck request never overlaps the next one
 
         // Live ADS-B position overlay for inbound ("Planned") flights, from
         // /api/flight_track. Purely an enrichment on top of QT's own times -
@@ -284,9 +284,10 @@
             await fetchDispatchData();
             fetchFlightTrackData();
 
-            // Start automatic refresh countdown
-            startRefreshCountdown();
-            startOverlayTimers();
+            // Start automatic refresh countdown (not while the tab is hidden: the visibility
+            // handler starts everything on return)
+            refreshDriver.start();
+            if (!document.hidden) startOverlayTimers();
         }
 
         // Runs alongside the 30s dispatch poll (startRefreshCountdown), not
@@ -347,6 +348,8 @@
                 return;
             }
 
+            const abort = new AbortController();
+            const timeout = setTimeout(() => abort.abort(), DISPATCH_TIMEOUT_MS);
             try {
                 // Make API call via proxy server
                 const response = await fetch(`${LOCAL_PROXY_URL}${DISPATCH_ENDPOINT}`, {
@@ -357,7 +360,8 @@
                     body: JSON.stringify({
                         CompanyLocationID: qtSessionData.companyLocationId,
                         UserID: qtSessionData.userId
-                    })
+                    }),
+                    signal: abort.signal
                 });
 
                 if (!response.ok) {
@@ -429,14 +433,18 @@
 
             } catch (error) {
                 console.error('Fetch error:', error);
-                if (error.message.includes('Failed to fetch')) {
+                if (error.name === 'AbortError') {
+                    recordDispatchFailure('Dispatch request timed out');
+                } else if (error.message.includes('Failed to fetch')) {
                     recordDispatchFailure('Connection error: unable to reach the proxy server. Make sure the server is running.');
                 } else {
                     recordDispatchFailure(error.message);
                 }
             } finally {
-                // Shared Fuel sheets, also when QT failed: they don't depend on it.
-                if (window.WingLoadingUI) window.WingLoadingUI.poll(currentDispatches);
+                clearTimeout(timeout);
+                // Shared Fuel sheets, also when QT failed (they don't depend on it): once per refresh, never
+                // while hidden; the store itself holds back during a save backoff.
+                if (!document.hidden && window.WingLoadingUI) window.WingLoadingUI.poll(currentDispatches);
             }
         }
 
@@ -884,8 +892,6 @@
             return elapsedMinutes < 1 ? 'just in' : formatMinutes(elapsedMinutes);
         }
 
-        let refreshCountdown = 30;
-        let countdownInterval;
 
         function updateStatus(status, message = null) {
             const statusElement = document.getElementById('status');
@@ -920,41 +926,30 @@
             }
         }
 
-        function startRefreshCountdown() {
-            refreshCountdown = 30;
-            if (countdownInterval) clearInterval(countdownInterval);
-
-            countdownInterval = setInterval(() => {
-                refreshCountdown--;
+        // The only dispatch refresh timer: a 1 s countdown that refreshes every POLL_SECONDS, never
+        // two refreshes at once, paused while the tab is hidden (public/refresh-driver.js).
+        const refreshDriver = RefreshDriver.createRefreshDriver({
+            refresh: fetchDispatchData,
+            seconds: POLL_SECONDS,
+            onTick: (secondsLeft) => {
                 if (dispatchHasError) {
-                    updateStatus('disconnected', `🔴 Dispatch error - retrying in ${refreshCountdown}s`);
+                    updateStatus('disconnected', `🔴 Dispatch error - retrying in ${secondsLeft}s`);
                 } else {
-                    updateStatus('connected', `🟢 Next refresh in ${refreshCountdown}s`);
+                    updateStatus('connected', `🟢 Next refresh in ${secondsLeft}s`);
                 }
-
-                if (refreshCountdown <= 0) {
-                    refreshCountdown = 30;
-                    fetchDispatchData();
-                }
-            }, 1000);
-        }
+            },
+            onPause: stopOverlayTimers,
+            onResume: () => {
+                startOverlayTimers();
+                fetchFlightTrackData();
+            }
+        });
 
         function refreshNow() {
-            // Reset countdown and fetch data immediately
-            refreshCountdown = 30;
-            if (countdownInterval) clearInterval(countdownInterval);
-
-            // Show refreshing status briefly
+            // Show refreshing status briefly, fetch now (or wait for the refresh already running)
+            // and restart the countdown
             updateStatus('connecting', '🟡 Refreshing...');
-
-            // Fetch new data
-            fetchDispatchData().then(() => {
-                // Restart countdown after successful fetch
-                startRefreshCountdown();
-            }).catch(() => {
-                // Restart countdown even if fetch fails
-                startRefreshCountdown();
-            });
+            return refreshDriver.refreshNow();
         }
 
         function handleRefreshClick() {
@@ -990,36 +985,6 @@
                 densityPanel.style.display = 'none';
             }
         });
-
-        // Monitoring functions
-        function startMonitoring() {
-            if (isMonitoring) return;
-
-            if (!qtSessionData) {
-                renderErrorBanner('Session not initialized yet');
-                return;
-            }
-
-            isMonitoring = true;
-            updateStatus('connected');
-
-            // Fetch data immediately
-            fetchDispatchData();
-
-            // Set up polling interval
-            monitoringInterval = setInterval(fetchDispatchData, POLL_INTERVAL);
-            startOverlayTimers();
-        }
-
-        function stopMonitoring() {
-            isMonitoring = false;
-            if (monitoringInterval) {
-                clearInterval(monitoringInterval);
-                monitoringInterval = null;
-            }
-            stopOverlayTimers();
-            updateStatus('disconnected');
-        }
 
         function refreshData() {
             if (qtSessionData) {
@@ -1074,10 +1039,11 @@
             });
 
             // Refresh immediately when the app/tab regains focus
+            // Nothing runs while the tab is hidden; on return, one refresh and the countdown restarts
             document.addEventListener('visibilitychange', function () {
-                if (document.visibilityState === 'visible' && qtSessionData) {
-                    refreshNow();
-                }
+                if (!qtSessionData) return;
+                if (!document.hidden) updateStatus('connecting', '🟡 Refreshing...');
+                refreshDriver.onVisibility(document.hidden);
             });
         });
     </script>

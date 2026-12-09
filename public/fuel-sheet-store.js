@@ -37,6 +37,12 @@
     const KEEP_SAVED_MS = 3 * DAY_MS;
     const KEEP_PENDING_MS = 14 * DAY_MS;
     const TIMEOUT_MS = 15000;
+    // After a failed save the poll waits this long (doubling, with jitter) before trying again: 30 s, 1 min,
+    // 2 min, then 5 min at most. A success starts over.
+    const BACKOFF_FIRST_MS = 30000;
+    const BACKOFF_MAX_MS = 300000;
+    // A 404 (the other app has not recorded the flight yet) is asked again after this, or sooner if values or tail change.
+    const NOT_FOUND_RETRY_MS = 300000;
 
     const has = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
     const cleanTail = (tail) => String(tail || '').trim().toUpperCase();
@@ -61,13 +67,15 @@
         return n === undefined || n < rule.min || n > rule.max ? { invalid: true } : { value: n };
     }
 
-    // deps: { storage, fetch, onChange, lock }. storage may be null (blocked): values then last as long as
-    // the page. lock(fn) runs fn while no other tab of this browser is saving.
+    // deps: { storage, fetch, onChange, lock, now, random }. storage may be null (blocked): values then last as
+    // long as the page. lock(fn) runs fn while no other tab of this browser is saving. now and random are for tests.
     function createStore(deps) {
         const memory = {};
         let storage = deps.storage || null;
         const onChange = deps.onChange || (() => {});
         const lock = deps.lock || ((fn) => fn());
+        const now = deps.now || Date.now;
+        const random = deps.random || Math.random;
 
         function read(key) {
             if (!storage) return memory[key] || {};
@@ -136,20 +144,24 @@
         // Old values the database still has to get. Saves for the flight wait for them: a field cleared here
         // since must stay cleared.
         const hasOld = (flight) => !isUploaded(flight) && Object.keys(oldValues(flight)).length > 0;
-        // Flights the server did not know (or had no tail for). Asked again while they are on screen, others
-        // after a reload.
-        const unknown = new Set();
+        // Flights the server did not know (404), with what was sent and the tail QT showed then: not asked
+        // again until one of them changes (or after a reload).
+        const unknown = new Map();
+        let screenTails = {}; // flight -> the tail on screen, from the latest sync()
 
         // False when the server can't be reached; the rest is uploaded on a later try.
         async function uploadOld() {
             const flights = new Set([...Object.keys(read(OLD_SHEET_KEY)), ...Object.keys(read(OLD_WING_KEY))]);
             for (const flight of flights) {
-                if (!flight || isUploaded(flight) || unknown.has(flight)) continue;
+                if (!flight || isUploaded(flight)) continue;
                 const startedAt = Date.now();
                 const values = oldValues(flight);
+                const sig = JSON.stringify([values, screenTails[flight] || '']);
+                const seen = unknown.get(flight);
+                if (seen && seen.sig === sig && now() - seen.at < NOT_FOUND_RETRY_MS) continue;
                 if (Object.keys(values).length) {
                     const r = await request({ flightKey: flight, values, fillOnly: true });
-                    if (r.status === 404) { unknown.add(flight); continue; }
+                    if (r.status === 404) { unknown.set(flight, { sig, at: now() }); continue; }
                     // 400: never going to be accepted. Anything else: try again later.
                     if (!r.ok && r.status !== 400) return false;
                     if (r.ok) merge(r.body.sheet, {});
@@ -228,6 +240,7 @@
         }
 
         const failed = new Set(); // sheets whose last save did not go through
+        const notFound = new Map(); // sheet -> the unsaved fields the server answered 404 to: not sent again until they change
         const inFlight = new Set(); // "<sheet>|<field>" being sent right now
 
         // Sends some of a sheet's pending fields.
@@ -263,10 +276,14 @@
         async function saveEntry(key) {
             const { flight, tail } = splitKey(key);
             let sent = { ...pendingOf(flight, tail) };
+            const sig = JSON.stringify(Object.entries(sent).map(([f, p]) => [f, p.id]));
+            const seen = notFound.get(key);
+            if (seen && seen.sig === sig && now() - seen.at < NOT_FOUND_RETRY_MS) return 'refused';
             for (;;) {
                 const r = await post(key, sent);
-                if (r.ok) return 'saved';
-                if (r.status !== 400 && r.status !== 404) return 'down';
+                if (r.ok) { notFound.delete(key); return 'saved'; }
+                if (r.status === 404) { notFound.set(key, { sig, at: now() }); return 'refused'; }
+                if (r.status !== 400) return 'down';
                 // One field refused (a phone clock running ahead): save the others, keep that one for later.
                 const bad = r.body.field;
                 if (!bad || !has(sent, bad) || Object.keys(sent).length === 1) return 'refused';
@@ -289,6 +306,16 @@
             return up;
         }
 
+        // Backoff after failed saves, used by sync() only: typing, going online and leaving the page still send at once.
+        let failures = 0;
+        let retryAt = 0;
+        function saved(ok) {
+            if (ok) { failures = 0; retryAt = 0; return; }
+            failures++;
+            const wait = Math.min(BACKOFF_FIRST_MS * 2 ** (failures - 1), BACKOFF_MAX_MS);
+            retryAt = now() + wait * (0.8 + 0.4 * random());
+        }
+
         let running = null;
         let again = false;
         // One save at a time (across tabs too, with lock), so an older value can't land after a newer one.
@@ -298,6 +325,7 @@
                 try {
                     let up;
                     do { again = false; up = await lock(savePass); } while (again && up);
+                    saved(up !== false);
                 } finally {
                     running = null;
                 }
@@ -306,11 +334,13 @@
         }
 
         // On every poll: send what is unsaved, then read the flights on screen.
-        async function sync(flights) {
+        async function sync(flights, tails) {
             const keys = [...new Set(flights.filter(Boolean))];
-            keys.forEach((k) => unknown.delete(k));
+            screenTails = tails || {};
+            // Backing off after a failed save: no save and no read (the server is struggling).
+            if (now() < retryAt) return;
             await flush();
-            if (!keys.length) return;
+            if (!keys.length || now() < retryAt) return;
             const before = savesSeen;
             const r = await request(null, '?keys=' + keys.map(encodeURIComponent).join(','));
             if (!r.ok || !r.body.dbConnected || savesSeen !== before) return;

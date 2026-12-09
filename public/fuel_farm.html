@@ -122,6 +122,32 @@
         let countdownInterval;
 
         let refreshInterval;
+        let trendInterval;
+        let trendLoadedAt = 0;
+
+        // Pages poll only while visible (a hidden or sleeping tab polls nothing); on return there is
+        // exactly one catch-up refresh and the countdown restarts when it succeeds.
+        function startTankPolling() {
+            if (refreshInterval) clearInterval(refreshInterval);
+            refreshInterval = setInterval(loadTankData, 30000);
+        }
+
+        function startTrendPolling() {
+            if (trendInterval) clearInterval(trendInterval);
+            trendInterval = setInterval(refreshTrendHistory, TREND_HISTORY_POLL_INTERVAL);
+        }
+
+        function refreshTrendHistory() {
+            trendLoadedAt = Date.now();
+            loadJetATrendHistory(trendRange);
+        }
+
+        function stopAllPolling() {
+            if (refreshInterval) clearInterval(refreshInterval);
+            if (trendInterval) clearInterval(trendInterval);
+            if (countdownInterval) clearInterval(countdownInterval);
+            refreshInterval = trendInterval = countdownInterval = null;
+        }
 
         // Load tank data on page load
         document.addEventListener('DOMContentLoaded', function () {
@@ -138,24 +164,27 @@
             }
             loadTankData();
 
-            loadJetATrendHistory(trendRange);
-            setInterval(() => loadJetATrendHistory(trendRange), TREND_HISTORY_POLL_INTERVAL);
+            refreshTrendHistory();
+            if (!document.hidden) startTrendPolling();
             setupTrendZoom();
             setupTrendHover();
 
             loadGravitySummary();
 
             // Start refresh cycle - will be managed based on connection status
-            refreshInterval = setInterval(() => {
-                loadTankData();
-            }, 30000);
+            if (!document.hidden) startTankPolling();
 
-            // Refresh immediately when the app/tab regains focus
             document.addEventListener('visibilitychange', function () {
-                if (document.visibilityState === 'visible') {
-                    if (countdownInterval) clearInterval(countdownInterval);
-                    loadTankData();
+                if (document.hidden) {
+                    stopAllPolling();
+                    return;
                 }
+                // Back in view: one tank refresh (it restarts the countdown), the history only if
+                // it is older than its own interval, then the timers run again.
+                if (Date.now() - trendLoadedAt >= TREND_HISTORY_POLL_INTERVAL) refreshTrendHistory();
+                startTrendPolling();
+                startTankPolling();
+                loadTankData();
             });
         });
 
@@ -789,6 +818,7 @@
         }
 
         function startRefreshCounter() {
+            if (document.hidden) return; // a refresh that finished while hidden: the return starts it
             refreshCountdown = 30;
             updateRefreshCounter();
 

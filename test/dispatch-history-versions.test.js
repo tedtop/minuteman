@@ -33,8 +33,20 @@ test('recordDispatches: no database or no list gives null; an empty list makes n
 test('recordDispatches: an error (e.g. function not created yet) is logged and gives null', async t => {
     const log = silenceConsole(t);
     const supabase = createFakeSupabase(() => ({ data: null, error: { message: 'Could not find the function' } }));
-    assert.equal(await recordDispatches(supabase, [{ FlightID: 1 }]), null);
+    // (a different list than the tests above: an identical one is answered from the last call)
+    assert.equal(await recordDispatches(supabase, [{ FlightID: 'err' }]), null);
     assert.equal(log.error.mock.callCount(), 1);
+});
+
+test('recordDispatches: the same list again is answered from the last call, a different one is not', async () => {
+    const rows = [version('9', 1), version('9', 2, { gate: 'A5' })];
+    const supabase = createFakeSupabase(() => ({ data: rows, error: null }));
+    const list = () => [{ FlightID: 9, Gate: '4' }];
+    assert.equal(await recordDispatches(supabase, list()), rows);
+    assert.equal(await recordDispatches(supabase, list()), rows);
+    assert.equal(supabase.calls.length, 1);
+    await recordDispatches(supabase, [{ FlightID: 9, Gate: '5' }]);
+    assert.equal(supabase.calls.length, 2);
 });
 
 test('a single version has no changes', () => {

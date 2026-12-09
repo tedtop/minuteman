@@ -18,11 +18,13 @@ files, each page having its own `<page>.css` alongside the shared
 
 ## Architecture
 
-- **`fuel_dispatch.html`**: polls `/api/dispatch` every 30s (`POLL_INTERVAL`)
-  for live QT Technologies dispatch data. Key functions:
+- **`fuel_dispatch.html`**: polls `/api/dispatch` every 30s (`POLL_SECONDS`)
+  for live QT Technologies dispatch data. The only refresh timer is the 1 s
+  countdown in `public/refresh-driver.js` (never two refreshes at once, paused
+  while the tab is hidden; "Refresh now" and coming back to the tab are
+  `refreshNow()`). Key functions:
   `initializeSession()` (called on load — sets up session state from
-  `/api/config`, no login step), `fetchDispatchData()`, `displayDispatchData()`,
-  `startMonitoring()`/`stopMonitoring()`.
+  `/api/config`, no login step), `fetchDispatchData()`, `displayDispatchData()`.
 - **`fuel_farm.html`**: tank level tracking (`T1`–`T7`, `LF`) backed by
   `/api/fuel_farm/tanks` and `/api/fuel_farm/tank-history`. Tank
   configuration (capacities, usable min/max) lives in
@@ -79,7 +81,10 @@ FlightID (QT issues a new TransactionID when a dispatch is edited, so
 TransactionID can't identify a flight). Every `/api/dispatch` poll calls the
 `record_fuel_dispatches(p_dispatches jsonb)` Postgres function with QT's raw
 dispatch list: it adds a version for each flight whose data changed and
-returns all versions of the flights in the feed (one round trip). QT's dates
+returns the versions of the flights that have more than one (one round trip;
+a flight with a single version has no change to show). The function runs a
+fixed number of statements however many flights are listed, and the API
+skips the call when QT's list is identical to the last call's. QT's dates
 are KMSO local time and are stored as real instants (America/Denver).
 
 - **Change markers**: `api/_dispatch_history.js` compares consecutive
@@ -111,9 +116,13 @@ and its migration**: never create or change them here, and write only through th
   only for a flight and tail in `fuel_dispatch_history`, and takes the flight
   number from there. It is the 12th Vercel function; the Hobby plan allows 12.
 - **`public/fuel-sheet-store.js`**: the merge rules. `pending` (typed, not saved
-  yet) always wins over `values` (the database's) and is resent on every poll until
+  yet) always wins over `values` (the database's) and is resent on the poll until
   it goes through, so the sheet also works with no signal or no database. Saves run
-  one at a time. The field with the cursor is never overwritten.
+  one at a time. The field with the cursor is never overwritten. After a failed save
+  the poll waits 30 s, 1 min, 2 min, then 5 min (with jitter) before sending again
+  (typing, going online and leaving the page still send at once); a success starts
+  over. A flight the server answers 404 is not asked again until its values or its
+  tail change. A 404 is also retried after 5 minutes. The page polls the sheets once per dispatch refresh, also when QT failed (the sheets don't depend on it), never while hidden, and the store skips it during a backoff.
 - **One-time upload**: sheets typed before this were only in each browser's
   `wingLoad.sheet.v1` / `wingLoad.adjustedWing.v1`. Each browser uploads them once
   (`fillOnly`: only fields still empty, tail from the flight's latest history row).
@@ -121,6 +130,25 @@ and its migration**: never create or change them here, and write only through th
 - **Mark done** writes `fueled_at` as the moment of the tap, and needs both
   After wing readings; a center left blank is saved as 0. Shown in KMSO time.
 - The sheet's "Wing max" box is not saved; only the card's arrows write `wing_lbs`.
+
+## Database Request Budget (December 2026)
+
+The database is shared with fbo-manager (Supabase Free plan, smallest server)
+and went down on 2026-12-08 under load. Per **open, visible dispatch page**,
+per hour (N = flights in QT's list; 120 = 3,600 s / 30 s):
+
+| | Before | After |
+|---|---|---|
+| `/api/dispatch` refreshes | 120 (hidden tabs kept going) | at most 120, 0 while hidden, 1 on return |
+| `record_fuel_dispatches` calls | 120 | one per change in QT's list, and at least every 10 min per warm instance; none for an unchanged list |
+| SQL statements per call | about 2N + 2 (one SELECT per flight, one lock per flight) plus a result of every version of every flight | 4, whatever N is; result only for flights with 2 or more versions |
+| `/api/fuel_sheet` reads | 120 (also after a failed refresh) | at most 120, only after a successful refresh |
+| failing fuel sheet saves | one attempt per refresh (120) and per 404 flight | 30 s, 1 min, 2 min, 4 min, then every 5 min: about 15 |
+
+A hidden tab, a hidden fuel farm tab (30 s tanks, 10 min history) and a sleeping
+laptop now cost nothing. `qt_session` is read from the database only on a cold
+start (cached in memory afterwards). Measured on a throwaway local Postgres for
+equal results only; request rates are computed from the timers, not measured live.
 
 ## Fuel Farm Enhancements (TODO)
 - **Enhanced Tank Level Visual Indicators**: color-code the tank fill zones —

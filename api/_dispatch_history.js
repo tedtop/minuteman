@@ -1,9 +1,11 @@
 // QT dispatch history, shared with fbo-manager: fuel_dispatch_history holds one
 // row per version of a flight, written by the record_fuel_dispatches() Postgres
 // function (schema/supabase-schema.sql). Each poll hands it QT's raw dispatch
-// list; it adds a version for every flight whose data changed and returns all
-// versions of the flights in the feed. The changes shown on the dispatch cards
-// are derived here by comparing consecutive versions.
+// list; it adds a version for every flight whose data changed and returns the
+// versions of the flights that have more than one. The changes shown on the
+// dispatch cards are derived here by comparing consecutive versions.
+
+const crypto = require('node:crypto');
 
 // The kinds of change the cards flag, and how each reads off a version row.
 // A value of null means "not known yet" (no gate assigned, fuel not entered).
@@ -15,17 +17,32 @@ const KINDS = {
     tail: v => v.tail_number || null
 };
 
+// The last payload that was recorded, per warm serverless instance: when QT's list is exactly the same as
+// the last call's (most polls), nothing in the database can have changed, so the function is not called and
+// the versions it returned last time are used again. Kept for at most RECORD_CACHE_MS so a restored database
+// or a version written elsewhere is seen again soon.
+const RECORD_CACHE_MS = 10 * 60 * 1000;
+let lastRecorded = null; // { hash, at, versions }
+
 // Records one poll. Returns every version of the flights in `dispatches`
-// (oldest first per flight), or null when there is no database or it fails.
+// that have more than one (oldest first per flight), or null when there is no
+// database or it fails.
 async function recordDispatches(supabase, dispatches) {
     if (!supabase || !Array.isArray(dispatches)) return null;
     if (dispatches.length === 0) return [];
+    const hash = crypto.createHash('sha1').update(JSON.stringify(dispatches)).digest('hex');
+    if (lastRecorded && lastRecorded.hash === hash && Date.now() - lastRecorded.at < RECORD_CACHE_MS) {
+        return lastRecorded.versions;
+    }
     try {
         const { data, error } = await supabase.rpc('record_fuel_dispatches', { p_dispatches: dispatches });
         if (error) throw new Error(error.message);
-        return Array.isArray(data) ? data : [];
+        const versions = Array.isArray(data) ? data : [];
+        lastRecorded = { hash, at: Date.now(), versions };
+        return versions;
     } catch (error) {
         console.error('record_fuel_dispatches error:', error.message);
+        lastRecorded = null;
         return null;
     }
 }
