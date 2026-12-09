@@ -143,7 +143,7 @@ per hour (N = flights in QT's list; 120 = 3,600 s / 30 s):
 | `record_fuel_dispatches` calls | 120 | one per change in QT's list, and at least every 10 min per warm instance; none for an unchanged list |
 | SQL statements per call | about 2N + 2 (one SELECT per flight, one lock per flight) plus a result of every version of every flight | 4, whatever N is; result only for flights with 2 or more versions |
 | `/api/fuel_sheet` reads | 120 (also after a failed refresh) | at most 120, only after a successful refresh |
-| failing fuel sheet saves | one attempt per refresh (120) and per 404 flight | 30 s, 1 min, 2 min, then every 5 min: 12 at most |
+| failing fuel sheet saves | one attempt per refresh (120) and per 404 flight | 30 s, 1 min, 2 min, 4 min, then every 5 min: about 15 |
 
 A hidden tab, a hidden fuel farm tab (30 s tanks, 10 min history) and a sleeping
 laptop now cost nothing. `qt_session` is read from the database only on a cold
