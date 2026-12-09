@@ -283,6 +283,55 @@ test('each successful poll is recorded through record_fuel_dispatches with the r
     assert.equal(supabase.calls.filter(c => c.table === 'fuel_dispatch_history').length, 0, 'no direct table writes');
 });
 
+test('an unchanged QT list is not sent to the database again; its _changes come from the last call', async t => {
+    const versions = [
+        { flight_key: '7', version: 1, gate: 'A2', recorded_at: '2026-11-17T15:00:00Z' },
+        { flight_key: '7', version: 2, gate: 'A4', recorded_at: '2026-11-17T15:10:00Z' }
+    ];
+    const supabase = createFakeSupabase(call => (call.rpc ? { data: versions, error: null } : { data: null, error: null }));
+    const dispatches = [{ FlightID: 7, Gate: '4' }];
+    const same = () => jsonResponse({ Success: true, Detail: { Dispatches: JSON.parse(JSON.stringify(dispatches)) } });
+    scriptFetch(t, [same(), same(), same()]);
+    const handler = loadModule(t, 'dispatch.js', { supabase });
+    const first = await post(handler);
+    const second = await post(handler);
+    const third = await post(handler);
+    assert.equal(supabase.calls.filter(c => c.rpc).length, 1);
+    assert.deepEqual(second.body._changes, first.body._changes);
+    assert.deepEqual(third.body._changes, first.body._changes);
+    assert.equal(Object.keys(first.body._changes).length, 1);
+});
+
+test('a changed QT list is recorded again, and so is an unchanged one after ten minutes or a failure', async t => {
+    const { freezeTime } = require('./helpers');
+    silenceConsole(t);
+    let failNext = false;
+    const supabase = createFakeSupabase(call => {
+        if (!call.rpc) return { data: null, error: null };
+        return failNext ? { data: null, error: { message: 'down' } } : { data: [], error: null };
+    });
+    const list = (gate) => jsonResponse({ Success: true, Detail: { Dispatches: [{ FlightID: 7, Gate: gate }] } });
+    scriptFetch(t, [list('1'), list('1'), list('2'), list('2'), list('2'), list('2')]);
+    const clock = freezeTime(t, Date.UTC(2026, 11, 9, 12, 0, 0));
+    const handler = loadModule(t, 'dispatch.js', { supabase });
+    const rpcs = () => supabase.calls.filter(c => c.rpc).length;
+    await post(handler);
+    await post(handler);
+    assert.equal(rpcs(), 1, 'same list: skipped');
+    await post(handler);
+    assert.equal(rpcs(), 2, 'changed list: recorded');
+    clock.tick(10 * 60 * 1000 + 1);
+    await post(handler);
+    assert.equal(rpcs(), 3, 'same list after the cache expired: recorded');
+    failNext = true;
+    clock.tick(10 * 60 * 1000 + 1);
+    const failed = await post(handler);
+    assert.equal(failed.body._changes, null);
+    failNext = false;
+    await post(handler);
+    assert.equal(rpcs(), 5, 'a failure is never cached: the same list is tried again');
+});
+
 test('the changes between recorded versions come back as _changes', async t => {
     const versions = [
         { flight_key: '7', version: 1, gate: 'A2', recorded_at: '2026-11-17T15:00:00Z' },
